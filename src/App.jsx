@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import mqtt from 'mqtt';
+import { connectBroker } from './mqttClient.js';
 import './App.css';
 
 /* ------------------------------------------------------------------ */
 /* Configuration                                                       */
 /* ------------------------------------------------------------------ */
 
-const DEFAULT_SETPOINTS = { temp: '30.0', ph: '5.0', rpm: '800' };
+const DEFAULT_SETPOINTS = { temp: '30.0', ph: '5.0', rpm: '1000' };
 
 const SUBSYSTEMS = [
   {
@@ -447,37 +447,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const url = import.meta.env.VITE_MQTT_URL;
-    // Without a URL, mqtt.js falls back to ws://<this host>, which browsers
-    // block on HTTPS pages (e.g. Vercel) and which throws, blanking the page.
-    if (!url) {
-      setStatus('No broker URL (set VITE_MQTT_URL)');
-      return undefined;
-    }
-    if (window.location.protocol === 'https:' && url.startsWith('ws://')) {
-      setStatus('Broker URL must use wss:// on HTTPS');
-      return undefined;
-    }
-
-    let client;
-    try {
-      client = mqtt.connect(url, {
-        username: import.meta.env.VITE_MQTT_USERNAME,
-        password: import.meta.env.VITE_MQTT_PASSWORD,
-        clientId: `web_ui_${Math.random().toString(16).slice(2, 10)}`,
-        clean: true,
-        reconnectPeriod: 2000,
-      });
-    } catch (err) {
-      console.error('MQTT connect failed:', err);
-      setStatus('Error');
-      return undefined;
-    }
+    const client = connectBroker(setStatus);
+    if (!client) return undefined;
 
     clientRef.current = client;
 
     client.on('connect', () => {
-      setStatus('Connected');
       client.subscribe(['bioreactor/sensors/#', 'bioreactor/ack/#', 'bioreactor/debug']);
     });
 
@@ -502,12 +477,7 @@ export default function App() {
       }
     });
 
-    client.on('close', () => setStatus('Disconnected'));
-    client.on('error', () => setStatus('Error'));
-
-    return () => {
-      if (client) client.end();
-    };
+    return () => client.end();
   }, []);
 
   const connected = status === 'Connected';
@@ -532,7 +502,7 @@ export default function App() {
     const newChanges = [];
     SUBSYSTEMS.forEach((s) => {
       const value = Number(form[s.key]).toFixed(s.decimals);
-      client.publish(s.controlTopic, value);
+      client.publish(s.controlTopic, value, { qos: 1, retain: true });
       if (Number(value) !== Number(activeSetpoints[s.key])) {
         newChanges.push({ time, key: s.key, from: activeSetpoints[s.key], to: value, source: 'User' });
       }
@@ -558,6 +528,9 @@ export default function App() {
             <Icon.History /> Previous Changes
           </button>
         </nav>
+        <a className="nav-item nav-admin" href="/admin">
+          <Icon.Gear /> Detector admin
+        </a>
       </aside>
 
       <main className="main">
