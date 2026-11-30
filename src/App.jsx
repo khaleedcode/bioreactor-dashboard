@@ -447,13 +447,32 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const client = mqtt.connect(import.meta.env.VITE_MQTT_URL, {
-      username: import.meta.env.VITE_MQTT_USERNAME,
-      password: import.meta.env.VITE_MQTT_PASSWORD,
-      clientId: `web_ui_${Math.random().toString(16).slice(2, 10)}`,
-      clean: true,
-      reconnectPeriod: 2000,
-    });
+    const url = import.meta.env.VITE_MQTT_URL;
+    // Without a URL, mqtt.js falls back to ws://<this host>, which browsers
+    // block on HTTPS pages (e.g. Vercel) and which throws, blanking the page.
+    if (!url) {
+      setStatus('No broker URL (set VITE_MQTT_URL)');
+      return undefined;
+    }
+    if (window.location.protocol === 'https:' && url.startsWith('ws://')) {
+      setStatus('Broker URL must use wss:// on HTTPS');
+      return undefined;
+    }
+
+    let client;
+    try {
+      client = mqtt.connect(url, {
+        username: import.meta.env.VITE_MQTT_USERNAME,
+        password: import.meta.env.VITE_MQTT_PASSWORD,
+        clientId: `web_ui_${Math.random().toString(16).slice(2, 10)}`,
+        clean: true,
+        reconnectPeriod: 2000,
+      });
+    } catch (err) {
+      console.error('MQTT connect failed:', err);
+      setStatus('Error');
+      return undefined;
+    }
 
     clientRef.current = client;
 
