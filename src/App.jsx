@@ -427,7 +427,11 @@ export default function App() {
   const [logs, setLogs] = useState([]);
   const [changes, setChanges] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(CHANGES_STORAGE_KEY)) ?? [];
+      const saved = JSON.parse(localStorage.getItem(CHANGES_STORAGE_KEY));
+      // Drop anything malformed so one bad entry can't crash the page.
+      return Array.isArray(saved)
+        ? saved.filter((c) => c && BY_KEY[c.key] && !Number.isNaN(new Date(c.time).getTime()))
+        : [];
     } catch {
       return [];
     }

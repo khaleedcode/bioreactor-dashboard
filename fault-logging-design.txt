@@ -1,0 +1,113 @@
+SHARING FAULT LOGS FROM THE FAULT-DETECTION ESP32 TO THE DASHBOARD
+==================================================================
+
+Short answer: have the fault detector send its faults over MQTT, the same
+way the board already sends sensor readings. Each fault goes as a small JSON
+message. The dashboard saves them in the browser's IndexedDB, and the ESP32
+keeps its own copy in flash so faults that happen while nobody has the
+dashboard open aren't lost.
+
+
+1. HOW THE ESP32 SHARES IT: MQTT, NOT FILES
+-------------------------------------------
+
+The dashboard is already subscribed to bioreactor/sensors/# and
+bioreactor/ack/#. Faults should go through the same broker on their own
+topics:
+
+  bioreactor/faults/event            (not retained)
+      One message when a fault STARTS and one when it CLEARS.
+
+  bioreactor/faults/active           (RETAINED)
+      The faults happening right now. A dashboard opened late gets this as
+      soon as it connects.
+
+  bioreactor/faults/log/<fault_id>   (not retained)
+      The detector's recorded readings for that fault, split into parts.
+
+  bioreactor/faults/sync             (not retained)
+      The dashboard asks here to have past faults sent again.
+
+Publish with QoS 1 so a message gets resent if it doesn't arrive. Two things
+the fault team needs to know:
+
+  - PubSubClient (the usual Arduino MQTT library) only allows 256-byte
+    messages by default. Raise that with client.setBufferSize(2048), or split
+    the log into smaller parts.
+  - The ESP32 has no real clock. Call configTime() (NTP) after Wi-Fi connects
+    so the timestamps are real Unix times. Otherwise "from 14:02 to 14:07"
+    can't be shown.
+
+
+2. FILE FORMAT: JSON
+--------------------
+
+Use JSON, built with the ArduinoJson library. It's easy to write on the
+ESP32 and the browser can read it directly.
+
+Fault event (sent once when it starts, again with "end" filled in when it
+clears):
+
+  {
+    "id": "f-1764500123-temp",
+    "subsystem": "temp",
+    "component": "thermistor",
+    "type": "out_of_range",
+    "severity": "critical",
+    "start": 1764500123,
+    "end": null,
+    "message": "Reading 41.3 °C exceeds 35 °C limit"
+  }
+
+"subsystem" + "component" say where the fault happened. Using temp / ph /
+rpm as the subsystem lets the dashboard reuse its existing colours and
+labels. "id" must be unique: start time plus subsystem works.
+
+Fault log data (the readings around the fault). Send each sample as a plain
+array rather than a named object, which keeps the message roughly 3x
+smaller:
+
+  {
+    "id": "f-1764500123-temp",
+    "part": 0, "parts": 3,
+    "fields": ["t", "temp", "ph", "rpm"],
+    "samples": [[1764500093, 30.1, 5.0, 800], [1764500094, 30.4, 5.0, 801]]
+  }
+
+The detector should keep a rolling buffer, for example the last 30 s. When a
+fault starts it saves that buffer plus everything up to the fault clearing,
+which shows what happened leading up to it.
+
+
+3. STORAGE
+----------
+
+On the ESP32:
+  Add each fault as one line to a file in flash (LittleFS), e.g.
+  /faults.jsonl, and cap it at the last ~50 faults. When the dashboard
+  publishes to bioreactor/faults/sync with the newest fault it already has,
+  the ESP32 resends the newer ones. This matters because the dashboard only
+  hears messages while it's open.
+
+In the dashboard:
+  Use IndexedDB, not localStorage. The current "Previous Changes" list uses
+  localStorage, which is fine for that. Fault logs with hundreds of samples
+  will hit its ~5 MB limit, and every save rewrites the whole list.
+  IndexedDB setup:
+    - a "faults" store keyed by id, so a resent fault overwrites the old
+      copy instead of making a duplicate
+    - a "fault_logs" store keyed by [id, part]
+    - the small "idb" package keeps the code short
+
+Display:
+  Show a red banner when faults/active isn't empty, and add a "Faults" page
+  alongside Overview and Previous Changes. It would list each fault as:
+
+    Temperature · thermistor · 14:02:03 -> 14:07:41
+
+  Clicking one plots its log on the trend chart and offers a CSV/JSON
+  download.
+
+Something to agree with the fault team first: who owns the topic names and
+the JSON fields. Write them down as a short agreed spec before either side
+starts coding.
