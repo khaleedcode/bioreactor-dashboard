@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { connectBroker } from './mqttClient.js';
+import { createSim, ANOMALY_TYPES, SIM_KEYS, SIM_TOPIC_PREFIX } from './simulator.js';
 import './Admin.css';
 
 /*
@@ -8,7 +9,11 @@ import './Admin.css';
  * interface spec v1": telemetry/#, faults/#, detector/features.
  */
 
-const TOPICS = ['bioreactor/telemetry/#', 'bioreactor/faults/#', 'bioreactor/detector/#'];
+const TOPICS = ['bioreactor/telemetry/#', 'bioreactor/faults/#', 'bioreactor/detector/#', `${SIM_TOPIC_PREFIX}#`];
+// Retained set points from the main dashboard; the simulator follows them.
+const CONTROL_TOPIC = 'bioreactor/control/#';
+const SIM_DEFAULT_SP = { temp: 30, ph: 5, rpm: 1000 };
+const SIM_MAX_CATCHUP = 600; // seconds back-filled after the tab was throttled
 
 const SUBSYSTEMS = {
   temp: { label: 'Temperature', fields: ['temp', 'sp_temp', 'heater_pwm'] },
@@ -28,6 +33,11 @@ const CSV_COLUMNS = [
   'heater_pwm', 'motor_pwm', 'acid_pwm', 'base_pwm', 'alarm', 'flags', 'source',
 ];
 
+const SIM_CSV_COLUMNS = [
+  'ts_end', 'temp_mean', 'ph_mean', 'rpm_mean', 'sp_temp', 'sp_ph', 'sp_rpm',
+  'heater_pwm', 'motor_pwm', 'acid_pwm', 'base_pwm', 'anomaly_temp', 'anomaly_ph', 'anomaly_rpm', 'source',
+];
+
 const WINDOW_S = 300; // feature charts show the last 5 minutes
 const MAX_ROWS = 86400; // one day of 1 Hz telemetry
 const MAX_LOG = 300;
@@ -38,6 +48,32 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const num = (v, d = 2) => (isNum(v) ? v.toFixed(d) : '--');
 const clock = (s) =>
   new Date(s * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+// Merge one telemetry-style message into the per-second CSV row map.
+function mergeRow(rows, sub, data, at) {
+  const ts = isNum(data.ts) ? Math.floor(data.ts) : at;
+  const row = rows.get(ts) ?? { ts_end: ts };
+  const mean = { temp: 'temp_mean', ph: 'ph_mean', rpm: 'rpm_mean' }[sub];
+  if (mean && sub in data) row[mean] = data[sub];
+  for (const f of ['sp_temp', 'sp_ph', 'sp_rpm', 'heater_pwm', 'motor_pwm', 'acid_pwm', 'base_pwm']) {
+    if (f in data) row[f] = data[f];
+  }
+  if (typeof data.anomaly === 'string') row[`anomaly_${sub}`] = data.anomaly;
+  row.source = data.source ?? row.source ?? 'live';
+  rows.set(ts, row);
+  if (rows.size > MAX_ROWS) rows.delete(rows.keys().next().value);
+  return rows.size;
+}
+
+function saveCsv(name, columns, rows) {
+  const lines = [columns.join(','), ...rows.map((r) => columns.map((c) => (r[c] ?? '')).join(','))];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${name}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 
 function parseJson(text) {
   try {
@@ -170,6 +206,16 @@ export default function Admin() {
   const [paused, setPaused] = useState(false);
   const [filter, setFilter] = useState('');
   const [hideReplay, setHideReplay] = useState(false);
+  const [hideSim, setHideSim] = useState(false);
+  const clientRef = useRef(null);
+  // Simulator: per-subsystem on/off, with optional random anomalies.
+  const [simOn, setSimOn] = useState({ temp: false, ph: false, rpm: false });
+  const [simAnomalies, setSimAnomalies] = useState(true);
+  const [simLatest, setSimLatest] = useState({}); // subsystem -> last message received back
+  const simRowsRef = useRef(new Map());
+  const [simRowCount, setSimRowCount] = useState(0);
+  const simRef = useRef({}); // subsystem -> { sim, lastTs }
+  const setpointsRef = useRef({ ...SIM_DEFAULT_SP });
   const [tick, setTick] = useState(nowS);
   const rowsRef = useRef(new Map()); // ts -> merged CSV row
   const [rowCount, setRowCount] = useState(0);
@@ -188,33 +234,40 @@ export default function Admin() {
   useEffect(() => {
     const client = connectBroker(setStatus, 'web_admin');
     if (!client) return undefined;
+    clientRef.current = client;
 
-    client.on('connect', () => client.subscribe(TOPICS, { qos: 1 }));
+    client.on('connect', () => {
+      client.subscribe(TOPICS, { qos: 1 });
+      client.subscribe(CONTROL_TOPIC, { qos: 1 });
+    });
 
     client.on('message', (topic, message, packet) => {
       const text = message.toString();
       const data = parseJson(text);
       const at = nowS();
 
-      if (!pausedRef.current) {
-        setLog((l) => [{ at, topic, text, retained: packet?.retain, replay: data?.source === 'replay' }, ...l].slice(0, MAX_LOG));
+      if (topic.startsWith('bioreactor/control/')) {
+        const sub = topic.split('/')[2];
+        const v = Number(text);
+        if (sub in setpointsRef.current && Number.isFinite(v)) setpointsRef.current[sub] = v;
+        return;
       }
 
-      if (topic.startsWith('bioreactor/telemetry/') && data && typeof data === 'object') {
+      if (!pausedRef.current) {
+        setLog((l) => [{
+          at, topic, text, retained: packet?.retain,
+          replay: data?.source === 'replay', sim: topic.startsWith(SIM_TOPIC_PREFIX),
+        }, ...l].slice(0, MAX_LOG));
+      }
+
+      if (topic.startsWith(SIM_TOPIC_PREFIX) && data && typeof data === 'object') {
+        const sub = topic.split('/')[2];
+        setSimLatest((t) => ({ ...t, [sub]: data }));
+        setSimRowCount(mergeRow(simRowsRef.current, sub, data, at));
+      } else if (topic.startsWith('bioreactor/telemetry/') && data && typeof data === 'object') {
         const sub = topic.split('/')[2];
         setTelemetry((t) => ({ ...t, [sub]: { msg: data, at } }));
-        const ts = isNum(data.ts) ? Math.floor(data.ts) : at;
-        const rows = rowsRef.current;
-        const row = rows.get(ts) ?? { ts_end: ts };
-        const mean = { temp: 'temp_mean', ph: 'ph_mean', rpm: 'rpm_mean' }[sub];
-        if (mean && sub in data) row[mean] = data[sub];
-        for (const f of ['sp_temp', 'sp_ph', 'sp_rpm', 'heater_pwm', 'motor_pwm', 'acid_pwm', 'base_pwm']) {
-          if (f in data) row[f] = data[f];
-        }
-        row.source = data.source ?? row.source ?? 'live';
-        rows.set(ts, row);
-        if (rows.size > MAX_ROWS) rows.delete(rows.keys().next().value);
-        setRowCount(rows.size);
+        setRowCount(mergeRow(rowsRef.current, sub, data, at));
       } else if (topic === 'bioreactor/faults/status') {
         const next = data && typeof data === 'object' ? data : { state: text };
         const prevBoot = bootRef.current;
@@ -262,6 +315,43 @@ export default function Admin() {
     return () => client.end();
   }, []);
 
+  // Simulator loop: one sample per subsystem per second of wall-clock time.
+  // Browsers throttle timers in background tabs, so each tick back-fills any
+  // missed seconds (up to SIM_MAX_CATCHUP) to keep the series gap-free.
+  useEffect(() => {
+    const running = SIM_KEYS.filter((k) => simOn[k]);
+    if (running.length === 0) return undefined;
+
+    const tickSim = () => {
+      const client = clientRef.current;
+      if (!client?.connected) return;
+      const now = nowS();
+      for (const key of running) {
+        const sp = setpointsRef.current[key];
+        let entry = simRef.current[key];
+        if (!entry) entry = simRef.current[key] = { sim: createSim(key, sp), lastTs: now - 1 };
+        entry.lastTs = Math.max(entry.lastTs, now - SIM_MAX_CATCHUP);
+        while (entry.lastTs < now) {
+          entry.lastTs += 1;
+          const msg = entry.sim.step(entry.lastTs, setpointsRef.current[key], simAnomalies);
+          client.publish(`${SIM_TOPIC_PREFIX}${key}`, JSON.stringify(msg), { qos: 0 });
+        }
+      }
+    };
+
+    tickSim();
+    const id = setInterval(tickSim, 1000);
+    return () => clearInterval(id);
+  }, [simOn, simAnomalies]);
+
+  const toggleSim = (key) => {
+    // Turning a subsystem off drops its state, so turning it on again starts fresh at the set point.
+    if (simOn[key]) delete simRef.current[key];
+    setSimOn((s) => ({ ...s, [key]: !s[key] }));
+  };
+
+  const injectAnomaly = (key, type) => simRef.current[key]?.sim.inject(type);
+
   const connected = status === 'Connected';
   const detectorOnline = detector?.state === 'online';
   const stale = Array.isArray(detector?.stale) ? detector.stale : [];
@@ -271,7 +361,7 @@ export default function Admin() {
   );
 
   const shownLog = log.filter(
-    (m) => (!hideReplay || !m.replay) && (!filter || m.topic.includes(filter) || m.text.includes(filter)),
+    (m) => (!hideReplay || !m.replay) && (!hideSim || !m.sim) && (!filter || m.topic.includes(filter) || m.text.includes(filter)),
   );
 
   const downloadCsv = () => {
@@ -280,18 +370,16 @@ export default function Admin() {
       .map((f) => [f.start, isNum(f.end) ? f.end : Infinity]);
     const rows = [...rowsRef.current.values()].sort((a, b) => a.ts_end - b.ts_end);
     const rowsHaveFlags = rows.some((r) => r.flags !== undefined);
-    const lines = [CSV_COLUMNS.join(',')];
     for (const r of rows) {
       r.alarm = intervals.some(([s, e]) => r.ts_end >= s && r.ts_end <= e) ? 1 : 0;
       if (rowsHaveFlags && r.flags === undefined) r.flags = '';
-      lines.push(CSV_COLUMNS.map((c) => (r[c] ?? '')).join(','));
     }
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `bioreactor-telemetry-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    saveCsv('bioreactor-telemetry', CSV_COLUMNS, rows);
+  };
+
+  const downloadSimCsv = () => {
+    const rows = [...simRowsRef.current.values()].sort((a, b) => a.ts_end - b.ts_end);
+    saveCsv('bioreactor-simulation', SIM_CSV_COLUMNS, rows);
   };
 
   return (
@@ -374,6 +462,68 @@ export default function Admin() {
       </section>
 
       <section className="adm-card">
+        <h2>Fake data generator</h2>
+        <p className="adm-muted">
+          Publishes simulated readings once per second to {SIM_TOPIC_PREFIX}&lt;temp|ph|rpm&gt; (never to
+          the real sensor or telemetry topics). Follows the set points from the main dashboard. Every
+          message has an <code>anomaly</code> label ("none" or the injected fault) for scoring a detector.
+          Runs only while this page is open and connected.
+        </p>
+        <div className="adm-sim-controls">
+          <label className="adm-check">
+            <input type="checkbox" checked={simAnomalies} onChange={(e) => setSimAnomalies(e.target.checked)} />
+            Random anomalies (~1 every 3 min per subsystem)
+          </label>
+          <button className="adm-btn" onClick={downloadSimCsv} disabled={simRowCount === 0}>
+            Download simulation CSV ({simRowCount} rows)
+          </button>
+        </div>
+        <table className="adm-table">
+          <thead>
+            <tr><th>Subsystem</th><th>Generate</th><th>Latest</th><th>Inject now</th></tr>
+          </thead>
+          <tbody>
+            {SIM_KEYS.map((key) => {
+              const s = SUBSYSTEMS[key];
+              const m = simLatest[key];
+              const on = simOn[key];
+              return (
+                <tr key={key}>
+                  <td>{s.label}</td>
+                  <td>
+                    <button
+                      role="switch"
+                      aria-checked={on}
+                      className={`adm-switch ${on ? 'on' : ''}`}
+                      onClick={() => toggleSim(key)}
+                      disabled={!connected}
+                    >
+                      <span />
+                    </button>
+                  </td>
+                  <td className="adm-mono">
+                    {m ? s.fields.map((f) => `${f} ${isNum(m[f]) ? +m[f].toFixed(3) : 'null'}`).join(' · ') : '--'}
+                    {m && m.anomaly !== 'none' && <span className="adm-tag adm-stale">{m.anomaly}</span>}
+                  </td>
+                  <td>
+                    <select
+                      className="adm-input"
+                      value=""
+                      disabled={!on}
+                      onChange={(e) => injectAnomaly(key, e.target.value)}
+                    >
+                      <option value="" disabled>Anomaly…</option>
+                      {ANOMALY_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="adm-card">
         <h2>Features (z-scores, last 5 minutes)</h2>
         <p className="adm-muted">
           Grey band = normal range (|z| ≤ k). Red dots = seconds over the limit. Needs the detector to
@@ -407,6 +557,10 @@ export default function Admin() {
           <label className="adm-check">
             <input type="checkbox" checked={hideReplay} onChange={(e) => setHideReplay(e.target.checked)} />
             Hide replay
+          </label>
+          <label className="adm-check">
+            <input type="checkbox" checked={hideSim} onChange={(e) => setHideSim(e.target.checked)} />
+            Hide simulation
           </label>
           <button className="adm-btn" onClick={() => setPaused((p) => !p)}>{paused ? 'Resume' : 'Pause'}</button>
           <button className="adm-btn" onClick={() => setLog([])}>Clear</button>
