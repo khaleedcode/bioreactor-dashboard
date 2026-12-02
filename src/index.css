@@ -24,6 +24,42 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
+:root[data-theme='dark'] {
+  --navy: #0b1328;
+  --navy-2: #111c38;
+  --blue: #4f86f7;
+  --blue-soft: #1c2a4a;
+  --green: #34c17f;
+  --purple: #a66cf0;
+  --bg: #0e1424;
+  --card: #151d31;
+  --border: #26314a;
+  --text: #e3e8f2;
+  --text-2: #a3aec4;
+  --text-3: #6f7b93;
+  color-scheme: dark;
+}
+
+.theme-toggle {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.theme-toggle:hover { border-color: var(--blue); }
+
+.theme-toggle svg {
+  width: 18px;
+  height: 18px;
+}
+
 *,
 *::before,
 *::after {

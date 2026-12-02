@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { connectBroker } from './mqttClient.js';
+import ThemeToggle from './ThemeToggle.jsx';
 import { createSim, ANOMALY_TYPES, SIM_KEYS, SIM_TOPIC_PREFIX } from './simulator.js';
 import './Admin.css';
 
@@ -391,6 +392,7 @@ export default function Admin() {
           <p>Anomaly-detection tools: telemetry, features, faults and raw MQTT traffic.</p>
         </div>
         <div className="adm-pills">
+          <ThemeToggle />
           <span className={`adm-pill ${connected ? 'ok' : 'bad'}`}>
             {connected ? '● ' : '○ '}Broker: {status}
           </span>

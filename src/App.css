@@ -742,3 +742,47 @@
   color: #aab4c8;
   text-decoration: none;
 }
+
+/* ---------- Dark mode: colours not covered by the variables ---------- */
+
+[data-theme='dark'] .topbar { border-bottom-color: var(--border); }
+[data-theme='dark'] .title,
+[data-theme='dark'] .wifi,
+[data-theme='dark'] .card-title,
+[data-theme='dark'] .stat-label,
+[data-theme='dark'] .stat-value,
+[data-theme='dark'] .sp-label,
+[data-theme='dark'] .sp-unit,
+[data-theme='dark'] .dialog-title,
+[data-theme='dark'] .dialog-summary dt { color: var(--text); }
+[data-theme='dark'] .spinner button,
+[data-theme='dark'] .change-text { color: var(--text-2); }
+[data-theme='dark'] .avatar { background: #222c44; color: var(--text); }
+[data-theme='dark'] .card { box-shadow: none; }
+
+[data-theme='dark'] .tint-green { background: linear-gradient(135deg, #14281f 0%, #151d31 100%); }
+[data-theme='dark'] .tint-blue { background: linear-gradient(135deg, #16223d 0%, #151d31 100%); }
+[data-theme='dark'] .tint-purple { background: linear-gradient(135deg, #221a38 0%, #151d31 100%); }
+[data-theme='dark'] .bubble-green { background: #173a2a; }
+[data-theme='dark'] .bubble-blue { background: #1a2b4f; }
+[data-theme='dark'] .bubble-purple { background: #2c2048; }
+
+[data-theme='dark'] .badge-ok { background: #173a2a; color: #4ad08f; }
+[data-theme='dark'] .badge-warn { background: #3b2a14; color: #f0a54a; }
+[data-theme='dark'] .badge-muted { background: #222c44; }
+
+[data-theme='dark'] .range-tab,
+[data-theme='dark'] .change-time { background: #1d263c; }
+[data-theme='dark'] .chart .grid { stroke: #222c42; }
+[data-theme='dark'] .chart .axis { stroke: #344059; }
+
+[data-theme='dark'] .sp-input,
+[data-theme='dark'] .btn-secondary,
+[data-theme='dark'] .dialog { background: #1a233a; }
+[data-theme='dark'] .btn-secondary { border-color: var(--border); }
+[data-theme='dark'] .btn-secondary:hover,
+[data-theme='dark'] .changes-strip:hover { background: #1f2943; }
+[data-theme='dark'] .dialog { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+[data-theme='dark'] .dialog-summary { background: #121a2d; }
+[data-theme='dark'] .dialog-warning { color: #f29a5c; }
+[data-theme='dark'] .console { border-color: var(--border); }

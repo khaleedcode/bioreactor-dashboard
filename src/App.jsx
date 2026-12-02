@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { connectBroker } from './mqttClient.js';
+import ThemeToggle from './ThemeToggle.jsx';
 import './App.css';
 
 /* ------------------------------------------------------------------ */
@@ -550,6 +551,7 @@ export default function App() {
               </div>
             </div>
             <Icon.Wifi className={`wifi ${connected ? '' : 'wifi-off'}`} />
+            <ThemeToggle />
             <div className="avatar"><Icon.User /></div>
           </div>
         </header>
