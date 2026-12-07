@@ -48,8 +48,8 @@ See `fault-logging-design.txt` for the planned fault-logging protocol.
 
 ## Setup
 
-Requires Node.js. Create a `.env` file in this folder with your broker
-details (it is git-ignored — don't commit credentials):
+Requires Node.js. The broker details live in the `.env` file in this folder,
+which is committed to the repo:
 
 ```
 VITE_MQTT_URL=wss://your-broker:port/mqtt
@@ -71,4 +71,5 @@ npm run lint      # oxlint
 
 Deployed on Vercel. `vercel.json` rewrites `/admin` to `index.html` so the
 admin page loads directly. Set the `VITE_MQTT_*` variables in the Vercel
-project's environment settings.
+project's environment settings if you don't want Vercel to use the committed
+`.env`.
